@@ -1,0 +1,1299 @@
+---
+title: "Rechute_nutritionnelle_apres_guerison"
+
+subtitle: "Facteurs associés au délai jusqu’à la rechute nutritionnelle chez les enfants de 6 à 59 mois sortis d’un programme de prise en charge de la malnutrition aiguë sévère en RDC"
+author: 
+  - name: "KASEKA Magalie"
+  - name: "KIMOLO Michel"
+  - name: "LANDU Esther"
+  - name: "MPWEKELA Sylvie"
+  - name: "NSINGI Daniel"
+group: "Groupe : 6"
+date: "2026-09-01"
+date-format: "DD MMMM YYYY"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    theme: cosmo
+    embed-resources: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+-   **Projet :** Analyse de survie - Rechute MAS en RDC
+
+-   **Groupe :** 6
+
+-   **Date :** `r Sys.Date()`
+
+-   **Version de R :** `r paste(R.version$major, R.version$minor, sep = ".")`
+
+-   **Principaux packages :** `survival`, `survminer`, `gtsummary`, `tidyverse`, `flexsurv` `flextable`
+
+    `ggplot2` `boom` `splines` `readxl` `officer` `here` `patchwork`
+
+```{r}
+library(readxl)
+library(tidyverse)
+library(survival)
+library(survminer)
+library(gtsummary)
+library(ggplot2)
+library(flextable)
+library(officer)
+library(broom)
+library(splines)
+library(flexsurv)
+library(GGally)
+library(patchwork)
+library(here)
+```
+
+```{r}
+# Langue et séparateurs pour gtsummary
+theme_gtsummary_language(
+  "fr",
+  decimal.mark = ",",
+  big.mark = " "
+)
+```
+
+```{r}
+baseG6 <- read.csv(here("Data","Projet6_Survie.csv"),
+  fileEncoding = "UTF-8-BOM")
+```
+
+## 0. Préparation et traitement des données
+
+```{r}
+# Vérification de la structure des variables
+str(baseG6)
+```
+
+#### 01. Vérification des doublons et données manquantes
+
+```{r}
+sum(duplicated(baseG6))
+```
+
+```{r}
+sum(is.na(baseG6))
+```
+
+#### 02. Recodage et conversion des types
+
+```{r}
+baseG6 <- baseG6 |>
+  mutate(
+    id  = factor(id),
+    rechute = as.integer(rechute),
+    sexe = factor(sexe, levels = c("Fille", "Garçon")),
+    source_eau = factor(source_eau, levels = c("Améliorée", "Non améliorée")),
+    assainissement = factor(assainissement, levels = c("Amélioré", "Intermédiaire","Précaire")),
+    allaitement = factor(allaitement, levels = c("Adapté à l’âge", "Non adapté", "Non applicable")),
+    insecurite_alimentaire = factor(insecurite_alimentaire, levels = c("Faible", "Modérée", "Sévère")),
+    oedeme_initial = factor(oedeme_initial, levels =  c(0,1),
+                            labels = c("Absent", "Présent")),
+    choc_climatique  = factor(choc_climatique, levels = c(0,1), 
+                              labels = c("Non exposé", "Exposé")),
+    zone_sante  = factor(zone_sante ),
+    
+    revenu_menage_qual = cut(
+      revenu_menage,
+      breaks = quantile(revenu_menage, probs = c(0, 0.33, 0.66, 1), na.rm = TRUE),
+      labels = c("Faible", "Moyen", "Élevé"),
+      include.lowest = TRUE
+    ),
+    
+    pbt_groupe = factor(ifelse(baseG6$pbt_sortie < 125, "< 125 mm", ">= 125 mm")),
+    
+    age_classe = cut(
+      age_mois,
+      breaks = c(6, 12, 24, 36, 60),
+      right= FALSE,
+      labels = c(
+        "6-11 mois",
+        "12-23 mois",
+        "24-35 mois",
+        "36-59 mois"
+      )))
+
+write_excel_csv2(baseG6, here("Data", "Data_clean", "Projet6_Survie_clean.csv"))
+```
+
+```{r}
+str(baseG6)
+```
+
+## 1. DESCRIPTION DE LA COHORTE ET CARACTERISTIQUES
+
+```{r}
+
+Tableau1 <- baseG6 |>
+  mutate(rechute = factor(rechute, 
+                          levels = c(0, 1), 
+                          labels = c("Sans rechute", "Avec rechute"))) |>
+  
+  select(age_classe,sexe,pbt_groupe,oedeme_initial,
+         duree_traitement,episodes_infectieux,allaitement,
+         diversite_alimentaire,insecurite_alimentaire,
+         taille_menage,revenu_menage_qual,distance_soins,source_eau,
+         assainissement,choc_climatique,rechute)|>
+  tbl_summary(
+    by = rechute,
+    type = list(
+      
+      c(duree_traitement, episodes_infectieux, 
+        taille_menage, distance_soins, diversite_alimentaire) ~ "continuous",
+    
+      c(age_classe, pbt_groupe,sexe, oedeme_initial, allaitement, insecurite_alimentaire, 
+        revenu_menage_qual, source_eau, assainissement, choc_climatique) ~ "categorical"
+    ),
+    label = list(
+      age_classe ~ "Âge à la sortie (mois)",
+      sexe ~ "Sexe",
+      pbt_groupe ~ "Périmètre brachial à la sortie",
+      oedeme_initial ~ "Présence d'œdème initial",
+      duree_traitement ~ "Durée du traitement initial (jours)",
+      episodes_infectieux ~ "Nombre d'épisodes infectieux récents",
+      diversite_alimentaire ~ "Score de diversité alimentaire",
+      insecurite_alimentaire ~ "Niveau d'insécurité alimentaire",
+      taille_menage ~ "Taille du ménage (personnes)",
+      revenu_menage_qual ~ "Niveau de revenu du ménage",
+      distance_soins ~ "Distance à la structure de santé (km)",
+      source_eau ~ "Source d'eau du ménage",
+      assainissement ~ "Niveau d'assainissement",
+      choc_climatique ~ "Exposition au choc climatique"
+    ),
+    statistic = list(
+      all_continuous() ~ "{median} [{p25} - {p75}]",
+      all_categorical() ~ "{n} ({p}%)"
+      ),
+     digits = list(
+      all_continuous() ~ 2,
+      all_categorical() ~ c(0, 2)
+    ),
+    percent = "row",
+    missing = "no"
+    )|>
+  add_overall(
+    last = FALSE, 
+    col_label = "**Ensemble**\n(N = {N})" 
+  ) |>
+  
+  add_p(
+    test = list(all_categorical() ~ "chisq.test"))|>
+  bold_p(t = 0.05)|>
+  bold_labels()
+  
+  # Conversion de tableau
+Tableau <- as_flex_table(Tableau1) |>
+  
+  fontsize(size = 8.5, part = "all") |>
+  # Réduction de l'espacement 
+  padding(padding.left = 1.5, padding.right = 1.5, 
+          padding.top = 0.5, padding.bottom = 0.5, part = "all") |>
+  
+  line_spacing(space = 0.85, part = "all") |>
+  # Ajustement des largeurs de colonnes (col 1 plus large, les autres bien serrées)
+  width(j = 1, width = 2.8) |>
+  width(j = 2:5, width = 1.1) |>
+
+  set_caption(
+    caption = as_paragraph(
+      as_chunk("Tableau 1: Caractéristiques de la cohorte de suivi des enfants de 6 à 59 mois guéris de MAS", 
+               props = fp_text(bold = TRUE, font.size = 10))
+    ),
+    align_with_table = FALSE
+  )
+ 
+doc <- read_docx() |> 
+  body_add_flextable(Tableau) |> 
+  print(target ="../Outputs/Tab1.docx") 
+
+Tableau
+  
+```
+
+## 2. TEMPORALITE GLOBALE DE LA RECHUTE (KAPLAN MEIER)
+
+```{r}
+km_global <- survfit(
+  Surv(temps, rechute) ~ 1, 
+  data = baseG6
+)
+
+summary(km_global)
+```
+
+#### 2.1. Courbe globale de l'évolution temporelle de la survie sans rechute
+
+```{r}
+g_km_global <- ggsurvplot(
+  km_global,
+  data = baseG6,
+  conf.int = TRUE, 
+  censor = TRUE,
+  censor.shape = "|",
+  censor.size = 3,
+  palette = "#2E86AB",
+  risk.table = TRUE, 
+  risk.table.height = 0.25, # hauteur ajusté de la table à risque
+  break.time.by = 30,
+  xlim = c(0, 365),
+  ylim = c(0, 1),
+  xlab = "Temps de suivi(jours)",
+  ylab = "Probabilité de survie sans rechute",
+  title = "Survie globale de l'evolution temporelle sans rechute",
+  legende = "none",
+  ggtheme = theme_minimal(base_size = 12) +
+    theme(
+      plot.title = element_text(hjust = 0.5, face = "bold", size = 14) # Titre centré
+    ),
+  tables.theme = theme_cleantable() +
+    theme(
+      plot.title = element_text(hjust = 0, size = 11, face = "bold")
+    ),
+  
+  font.x = c(12),
+  font.y = c(12)
+)
+
+
+png(
+  filename = "../Outputs/G1_KM_Survie_Globale.png",
+  width = 3200,
+  height = 2800,
+  res = 300
+)
+print(g_km_global)
+dev.off()
+
+```
+
+#### 2.2. COMPARAISON D'EVOLUTION DU SUIVI DE GROUPES DEFINIS (LOG-RANK TEST)
+
+##### **2.2.1.** **Selon le périmètre brachial à la sortie**
+
+```{r}
+km_pbt_sortie <- survfit(
+  Surv(temps, rechute) ~ pbt_groupe,
+  data = baseG6
+)
+
+g_km_pbt_sortie <- ggsurvplot(
+  km_pbt_sortie,
+  data = baseG6,
+  conf.int = TRUE,
+  pval = TRUE, 
+  pval.method = TRUE,
+  censor = TRUE,
+  censor.shape = "|",
+  censor.size = 3,
+  risk.table = TRUE,
+  risk.table.col = "strata",
+  risk.table.y.text.col = TRUE,
+  risk.table.height = 0.28,
+  break.time.by = 30,
+  xlim = c(0, 365),
+  ylim = c(0, 1),
+  xlab = "Temps de suivi (jours)",
+  ylab = "Probabilité de survie",
+  title = "Comparaison de survie selon le périmètre brachial à la sortie ",
+  legend.title = "pbt_groupe",
+  legend.labs = c("pbt_sortie < 125 mm", "pbt_sortie >= 125 mm"),
+  palette = c("#007C91", "#E69F00"),
+  ggtheme = theme_minimal(base_size = 12) +
+    theme(
+      plot.title = element_text(hjust = 0.5, face = "bold", size = 14) # Titre centré
+    ),
+  tables.theme = theme_cleantable() +
+    theme(
+      plot.title = element_text(hjust = 0, size = 11, face = "bold")
+    ),
+    font.x = c(12),
+  font.y = c(12)
+)
+
+print(g_km_pbt_sortie)
+
+png(
+  filename = "../Outputs/G1_KM_Pbt_sortie.png",
+  width = 3200,
+  height = 2800,
+  res = 300)
+print(g_km_pbt_sortie)
+dev.off()
+```
+
+##### **2.2.2. Selon l'oedème initial**
+
+```{r}
+km_Oedème <- survfit(
+  Surv(temps, rechute) ~ oedeme_initial,
+  data = baseG6
+)
+
+g_km_Oedème <- ggsurvplot(
+  km_Oedème,
+  data = baseG6,
+  conf.int = TRUE,
+  pval = TRUE, 
+  pval.method = TRUE,
+  censor = TRUE,
+  censor.shape = "|",
+  censor.size = 3,
+  risk.table = TRUE,
+  risk.table.col = "strata",
+  risk.table.y.text.col = TRUE,
+  risk.table.height = 0.28,
+  break.time.by = 30,
+  xlim = c(0, 365),
+  ylim = c(0, 1),
+  xlab = "Temps de suivi (jours)",
+  ylab = "Probabilité de survie",
+  title = "Comparaison de survie selon l'oedème initial ",
+  legend.title = "oedeme_initial",
+  legend.labs = c("Absent", "Présent"),
+  palette = c("#007C91", "#E69F00"),
+  ggtheme = theme_minimal(base_size = 12) +
+    theme(
+      plot.title = element_text(hjust = 0.5, face = "bold", size = 14) # Titre centré
+    ),
+  tables.theme = theme_cleantable() +
+    theme(
+      plot.title = element_text(hjust = 0, size = 11, face = "bold")
+    ),
+    font.x = c(12),
+  font.y = c(12)
+)
+
+print(g_km_Oedème)
+
+png(
+  filename = "../Outputs/G1_KM_Oedème.png",
+  width = 3200,
+  height = 2800,
+  res = 300)
+print(g_km_Oedème)
+dev.off()
+```
+
+##### **2.2.3. Selon les épisodes infectieux**
+
+```{r}
+km_infectieux <- survfit(
+  Surv(temps, rechute) ~ episodes_infectieux,
+  data = baseG6
+)
+
+g_km_infectieux <- ggsurvplot(
+  km_infectieux,
+  data = baseG6,
+  conf.int = TRUE,
+  pval = TRUE, 
+  pval.method = TRUE,
+  censor = TRUE,
+  censor.shape = "|",
+  censor.size = 3,
+  risk.table = TRUE,
+  risk.table.col = "strata",
+  risk.table.y.text.col = TRUE,
+  risk.table.height = 0.28,
+  break.time.by = 30,
+  xlim = c(0, 365),
+  ylim = c(0, 1),
+  xlab = "Temps de suivi (jours)",
+  ylab = "Probabilité de survie",
+  title = "Comparaison de survie selon les épisodes infectieux ",
+  legend.title = "episodes_infectieux",
+  legend.labs = c(0,1,2,3,4,5),
+  palette = c("#007C91", "#E69F00", "green","purple","yellow","#D3D3D3"),
+  ggtheme = theme_minimal(base_size = 12) +
+    theme(
+      plot.title = element_text(hjust = 0.5, face = "bold", size = 14) # Titre centré
+    ),
+  tables.theme = theme_cleantable() +
+    theme(
+      plot.title = element_text(hjust = 0, size = 11, face = "bold")
+    ),
+    font.x = c(12),
+  font.y = c(12)
+)
+
+print(g_km_infectieux)
+
+png(
+  filename = "../Outputs/G1_KM_episode_infectieux.png",
+  width = 3200,
+  height = 2800,
+  res = 300)
+print(g_km_infectieux)
+dev.off()
+```
+
+##### 2.2.4. Selon l'insecurité alimentaire
+
+```{r}
+km_insecurite_alim <- survfit(
+  Surv(temps, rechute) ~ insecurite_alimentaire,
+  data = baseG6
+)
+
+g_km_insecurite_alim <- ggsurvplot(
+  km_insecurite_alim,
+  data = baseG6,
+  conf.int = TRUE,
+  pval = TRUE, 
+  pval.method = TRUE,
+  censor = TRUE,
+  censor.shape = "|",
+  censor.size = 3,
+  risk.table = TRUE,
+  risk.table.col = "strata",
+  risk.table.y.text.col = TRUE,
+  risk.table.height = 0.28,
+  break.time.by = 30,
+  xlim = c(0, 365),
+  ylim = c(0, 1),
+  xlab = "Temps de suivi (jours)",
+  ylab = "Probabilité de survie",
+  title = "Comparaison de survie selon l'insecurité alimentaire ",
+  legend.title = "insecurite_alimentaire",
+  legend.labs = c("Faible","Modérée","Sévère"),
+  palette = c("#E69F00","#007C91", "red"),
+  ggtheme = theme_minimal(base_size = 12) +
+    theme(
+      plot.title = element_text(hjust = 0.5, face = "bold", size = 14) # Titre centré
+    ),
+  tables.theme = theme_cleantable() +
+    theme(
+      plot.title = element_text(hjust = 0, size = 11, face = "bold")
+    ),
+    font.x = c(12),
+  font.y = c(12)
+)
+
+print(g_km_insecurite_alim)
+
+png(
+  filename = "../Outputs/G1_KM_insecurité_alimentaire.png",
+  width = 3200,
+  height = 2800,
+  res = 300)
+print(g_km_insecurite_alim)
+dev.off()
+```
+
+##### 2.2.5. Selon le choc climatique
+
+```{r}
+km_choc_climat <- survfit(
+  Surv(temps, rechute) ~ choc_climatique,
+  data = baseG6
+)
+
+g_km_choc_climat <- ggsurvplot(
+  km_choc_climat,
+  data = baseG6,
+  conf.int = TRUE,
+  pval = TRUE, 
+  pval.method = TRUE,
+  censor = TRUE,
+  censor.shape = "|",
+  censor.size = 3,
+  risk.table = TRUE,
+  risk.table.col = "strata",
+  risk.table.y.text.col = TRUE,
+  risk.table.height = 0.28,
+  break.time.by = 30,
+  xlim = c(0, 365),
+  ylim = c(0, 1),
+  xlab = "Temps de suivi (jours)",
+  ylab = "Probabilité de survie",
+  title = "Comparaison de survie selon le choc climatique ",
+  legend.title = "choc_climatique",
+  legend.labs = c("Non exposé","Exposé"),
+  palette = c("#007C91", "red"),
+  ggtheme = theme_minimal(base_size = 12) +
+    theme(
+      plot.title = element_text(hjust = 0.5, face = "bold", size = 14) # Titre centré
+    ),
+  tables.theme = theme_cleantable() +
+    theme(
+      plot.title = element_text(hjust = 0, size = 11, face = "bold")
+    ),
+    font.x = c(12),
+  font.y = c(12)
+)
+
+print(g_km_choc_climat)
+
+png(
+  filename = "../Outputs/G1_KM_choc_climatique.png",
+  width = 3200,
+  height = 2800,
+  res = 300)
+print(g_km_choc_climat)
+dev.off()
+```
+
+## 3. MODELISA MULTIVARIE DE COX
+
+```{r}
+baseG6 <- baseG6 |>
+      mutate(
+        revenu_menage_qual = relevel(factor(revenu_menage_qual), ref = "Élevé"),
+        
+        pbt_groupe = relevel(factor(pbt_groupe), ref = ">= 125 mm"),
+        age_classe = relevel(factor(age_classe), ref = "36-59 mois")
+      )
+```
+
+```{r}
+m_cox <- coxph(
+  Surv(temps, rechute) ~ age_classe + sexe + oedeme_initial + pbt_groupe + insecurite_alimentaire + allaitement + source_eau + 
+    assainissement + choc_climatique + episodes_infectieux + distance_soins + diversite_alimentaire + cluster(zone_sante),
+  data = baseG6,
+  x = TRUE,
+  y = TRUE
+)
+
+tbl_cox <- tbl_regression(
+  m_cox,
+  exponentiate = TRUE,
+  pvalue_fun = ~ style_pvalue(.x, digits = 3),
+  label = list(
+    age_classe             ~ "Âge à la sortie (mois)",
+    sexe                   ~ "Sexe",
+    pbt_groupe             ~ "Périmètre brachial à la sortie (mm)",
+    oedeme_initial         ~ "Présence d'œdème initial",
+    episodes_infectieux    ~ "Nombre d'épisodes infectieux récents",
+    diversite_alimentaire  ~ "Score de diversité alimentaire",
+    insecurite_alimentaire ~ "Niveau d'insécurité alimentaire",
+    distance_soins         ~ "Distance à la structure de santé (km)",
+    source_eau             ~ "Source d'eau du ménage",
+    assainissement         ~ "Niveau d'assainissement",
+    choc_climatique        ~ "Exposition au choc climatique"
+  )
+) |>
+  bold_labels() |>
+  modify_header(
+    estimate ~ "**HR ajusté**",
+    conf.low ~ "**IC95 %**",
+    p.value  ~ "**p-value**"
+  ) |>
+  modify_caption(
+    "**Tableau 2. Facteurs associés au risque instantané de rechute nutritionnelle des enfants de 6 à 59 mois en RDC**"
+  )
+
+
+plot_data <- tbl_cox$table_body %>%
+  mutate(
+    Variable = ifelse(!is.na(var_label), var_label, variable),
+    Modalite = label,
+    y_label  = case_when(
+      reference_row ~ Modalite,
+      !is.na(Modalite) ~ Modalite,
+      TRUE ~ Variable
+    ),
+    hr_str = case_when(
+      reference_row ~ "-",
+      !is.na(estimate) ~ sprintf("%.2f [%.2f - %.2f]", estimate, conf.low, conf.high),
+      TRUE ~ ""
+    ),
+    p_value_col = case_when(
+      reference_row ~ "_",
+      !is.na(p.value) & p.value < 0.001 ~ "< 0.001",
+      !is.na(p.value) ~ sprintf("%.3f", p.value),
+      TRUE ~ ""
+    ))
+
+plot_data$y_label_ordered <- factor(plot_data$y_label, levels = rev(plot_data$y_label))
+n_obs <- nrow(plot_data)
+
+g_forest <- ggplot(plot_data, aes(x = estimate, y = y_label_ordered)) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "gray50") +
+  geom_errorbarh(aes(xmin = conf.low, xmax = conf.high), height = 0.2, linewidth = 0.8, color = "black", na.rm = TRUE) +
+  geom_point(size = 2.8, color = "black", na.rm = TRUE) +
+  
+  
+  geom_text(aes(x = 2.3, label = hr_str), hjust = 0, color = "black", size = 3) +
+  geom_text(aes(x = 3.2, label = p_value_col), hjust = 0, color = "black", size = 3) +
+  
+  
+  annotate("text", x = 2.3, y = n_obs + 0.8, label = "HR ajusté [IC 95%]", fontface = "bold", size = 3.3, hjust = 0) +
+  annotate("text", x = 3.2, y = n_obs + 0.8, label = "p-valeur", fontface = "bold", size = 3.3, hjust = 0) +
+  
+  scale_x_log10(limits = c(0.7, 4.0), breaks = c(0.8, 1.0, 1.2, 1.5, 2.0)) +
+  coord_cartesian(clip = "off") +
+  
+  labs(
+    title = "Facteurs associés au risque instantané de rechute nutritionnelle chez les enfants de 6 à 59 mois en RDC",
+    x = "aHR ",
+    y = NULL
+  ) +
+  
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title  = element_text(face = "bold", size = 11, hjust = 0.5),
+    plot.margin = margin(t = 25, r = 130, b = 15, l = 15),
+    axis.text.y = element_text(color = "black", size = 9)
+  )
+
+
+ggsave(
+  filename = "../Outputs/ForestPlot_Cox.png",
+  plot     = g_forest,
+  width    = 14,
+  height   = 10,
+  dpi      = 400
+)
+
+```
+
+### 3.1. VERIFICATION DE L'HYPOTHESE DES RISQUES PROPORTIONNELS
+
+**Test de résidus de Schoenfeld**
+
+Pour vérifier la constance dans le temps
+
+```{r}
+
+test_ph <- cox.zph(m_cox)
+
+p_vals <- test_ph$table[, "p"]
+p_global <- p_vals["GLOBAL"]
+p_txt_global <- if(p_global < 0.001) "p < 0.001" else paste0("p = ", round(p_global, 3))
+
+g_list <- ggcoxzph(test_ph)
+
+# Nettoyage des titres individuels pour chaque variable
+for (i in 1:(nrow(test_ph$table) - 1)) {
+  var_name <- rownames(test_ph$table)[i]
+  p_val_i <- p_vals[i]
+  p_txt_i <- if(p_val_i < 0.001) "p < 0.001" else paste0("p = ", round(p_val_i, 3))
+  
+  # Remplace le titre par "Nom_Variable (p = X)"
+  g_list[[i]] <- g_list[[i]] + 
+    ggtitle(paste0(var_name, " (", p_txt_i, ")")) +
+    theme(plot.title = element_text(size = 10, face = "bold", hjust = 0.5))
+}
+
+
+g_final <- wrap_plots(g_list, ncol = 4) +
+  plot_annotation(
+    title = paste("Test global des risques proportionnels (Schoenfeld) ", p_txt_global),
+    theme = theme(
+      plot.title = element_text(size = 14, face = "bold", hjust = 0.5, vjust = 1)))
+
+
+ggsave(
+  filename = "../Outputs/G1_Schoenfeld_Grille_Propre.png",
+  plot = g_final,
+  width = 16,
+  height = 12,
+  dpi = 300,
+  bg = "white"
+)
+
+g_final 
+```
+
+### 3.2. Modèle de Cox avec interaction temporelle (méthode x \* log(t+1))
+
+```{r}
+
+m_cox_tt <- coxph(
+  Surv(temps, rechute) ~ 
+    age_classe + sexe + pbt_groupe + insecurite_alimentaire + allaitement + 
+    source_eau + assainissement + choc_climatique + distance_soins + 
+    diversite_alimentaire + tt(oedeme_initial) + tt(episodes_infectieux) + 
+    cluster(zone_sante),
+  data = baseG6,
+  tt = function(x, t, ...) as.numeric(x) * log(t + 1)
+)
+
+labels_list <- list(
+  age_classe ~ "Âge à la sortie",
+  sexe ~ "Sexe",
+  pbt_groupe ~ "Périmètre brachial à la sortie",
+  insecurite_alimentaire ~ "Insécurité alimentaire",
+  allaitement ~ "Statut d'allaitement",
+  source_eau ~ "Source d'eau",
+  assainissement ~ "Assainissement",
+  choc_climatique ~ "Choc climatique",
+  distance_soins ~ "Distance aux soins (km)",
+  diversite_alimentaire ~ "Diversité alimentaire",
+  `tt(oedeme_initial)` ~ "Œdème initial × ln(t+1)",
+  `tt(episodes_infectieux)` ~ "Épisodes infectieux × ln(t+1)"
+)
+tbl_coxt <- tbl_regression(
+  m_cox_tt,
+  exponentiate = TRUE,
+  pvalue_fun = ~ style_pvalue(.x, digits = 3),
+  label = labels_list
+) |>
+  bold_labels() |>
+  modify_header(
+    estimate ~ "**HR ajusté**",
+    conf.low ~ "**IC95 %**",
+    p.value ~ "**p-valeur**"
+  ) |>
+  modify_caption(
+    "**Tableau 2. Facteurs associés au risque instantané de rechute nutritionnelle avec effets dépendants du temps **"
+  )
+
+
+Tableautt <- as_flex_table(tbl_coxt)
+
+
+doc <- read_docx() |> 
+  body_add_flextable(Tableautt) |> 
+  print(target = "../Outputs/Tab3.docx")
+```
+
+#### FOREST PLOT
+
+```{r}
+
+plot_data1 <- tbl_regression(
+  m_cox_tt,
+  exponentiate = TRUE,
+  label = labels_list,
+  add_estimate_to_reference_rows = TRUE, 
+  pvalue_fun = ~ style_pvalue(.x, digits = 3)
+)$table_body %>%
+  mutate(
+    
+    Variable = ifelse(!is.na(var_label), var_label, variable),
+    Modalite = label,
+    
+    
+    y_label = case_when(
+      reference_row ~ paste0(Modalite),
+      !is.na(Modalite) ~ Modalite,
+      TRUE ~ Variable
+    ),
+    
+    # Détection des variables dépendantes du temps pour la couleur ROUGE
+    is_tt = variable %in% c("tt(oedeme_initial)", "tt(episodes_infectieux)"),
+    color_group = ifelse(is_tt, "Temps-dépendant", "Standard"),
+    
+    
+    hr_str = case_when(
+      reference_row ~ " _",
+      !is.na(estimate) ~ sprintf("%.2f [%.2f - %.2f]", estimate, conf.low, conf.high),
+      TRUE ~ ""
+    ),
+    
+    
+    p_value_col = case_when(
+      reference_row ~ "_",
+      !is.na(p.value) & p.value < 0.001 ~ "< 0.001",
+      !is.na(p.value) ~ sprintf("%.3f", p.value),
+      TRUE ~ ""
+    ))
+
+
+plot_data1$y_label_ordered <- factor(plot_data1$y_label, levels = rev(plot_data1$y_label))
+
+
+n_obs <- nrow(plot_data1)
+
+g_forest_1 <- ggplot(plot_data1, aes(x = estimate, y = y_label_ordered, color = color_group)) +
+  
+  # Ligne verticale de référence à HR = 1
+  geom_vline(xintercept = 1, linetype = "dashed", color = "gray50") +
+  
+  geom_errorbarh(aes(xmin = conf.low, xmax = conf.high), height = 0.2, linewidth = 0.8, na.rm = TRUE) +
+  geom_point(size = 2.8, na.rm = TRUE) +
+  
+  # Colonne 1 : Textes des HR [IC 95%] à droite du graphique
+  geom_text(
+    aes(x = 2.4, label = hr_str),
+    hjust = 0,
+    color = "black",
+    size = 3
+  ) +
+  
+  # Colonne 2 : Textes des p-values à droite
+  geom_text(
+    aes(x = 3.3, label = p_value_col),
+    hjust = 0,
+    color = "black",
+    size = 3) +
+  
+  
+  scale_color_manual(values = c("Standard" = "black", "Temps-dépendant" = "red")) +
+  
+  
+  scale_x_log10(limits = c(0.7, 4.2), breaks = c(0.8, 1.0,1.2, 1.5, 2.0)) +
+  
+  
+  annotate("text", x = 2.4, y = n_obs + 0.8, label = "HR ajusté [IC 95%]", fontface = "bold", size = 3.3, hjust = 0) +
+  annotate("text", x = 3.3, y = n_obs + 0.8, label = "p-value", fontface = "bold", size = 3.3, hjust = 0) +
+  
+  coord_cartesian(clip = "off") +
+  
+  labs(
+    title = "Facteurs associés au risque instantané de rechute nutritionnelle chez les enfants de 6 à 59 mois en RDC ",
+    subtitle = "Effets dépendants du temps",
+    x = NULL,
+    y = NULL,
+    color = "Type de variable"
+  ) +
+  
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14, hjust = 0.5),
+    plot.subtitle = element_text(size = 10, hjust = 0.5),
+    plot.margin = margin(t = 25, r = 120, b = 10, l = 10),
+    axis.text.y = element_text(angle = 0, hjust = 1, color = "black", size = 10),
+    legend.position = "bottom"
+  )
+
+
+print(g_forest_1)
+
+
+ggsave(
+  filename = "../Outputs/ForestPlot_Cox_tt.png",
+  plot = g_forest_1,
+  width = 14,
+  height = 10,
+  dpi = 400
+)
+```
+
+![](http://127.0.0.1:39488/chunk_output/C5ACF15Fcddfb501/E5C2E58B/clntt4zjmm9bx/000012.png)
+
+## 4. MODELE DE SURVIE PARAMETRIQUE
+
+```{r}
+
+# 1. Fonction d'exponentiation des TR
+tidy_tr <- function(x, conf.int = TRUE, conf.level = 0.95, ...) {
+  broom::tidy(x, conf.int = conf.int, conf.level = conf.level) |> 
+    dplyr::mutate(across(c(estimate, conf.low, conf.high), exp))
+}
+
+
+labels_vars <- list(
+  age_classe ~ "Âge à la sortie (mois)",
+  sexe ~ "Sexe",
+  pbt_groupe ~ "Périmètre brachial à la sortie (mm)",
+  oedeme_initial ~ "Présence d'œdème initial",
+  episodes_infectieux ~ "Nombre d'épisodes infectieux récents",
+  diversite_alimentaire ~ "Score de diversité alimentaire",
+  insecurite_alimentaire ~ "Niveau d'insécurité alimentaire",
+  distance_soins ~ "Distance à la structure de santé (km)",
+  source_eau ~ "Source d'eau du ménage",
+  assainissement ~ "Niveau d'assainissement",
+  choc_climatique ~ "Exposition au choc climatique",
+  allaitement ~ "Statut d'allaitement"
+)
+
+# Analyse univariée (Brut)
+tbl_brut <- baseG6 |>
+  select(
+    temps, rechute,
+    age_classe, sexe, oedeme_initial, pbt_groupe, 
+    insecurite_alimentaire, allaitement, source_eau, 
+    assainissement, choc_climatique, episodes_infectieux, 
+    distance_soins, diversite_alimentaire
+  ) |>
+  tbl_uvregression(
+    method = survreg,
+    y = Surv(temps, rechute),
+    method.args = list(dist = "lognormal",cluster = baseG6$zone_sante), 
+    tidy_fun = tidy_tr,
+    label = labels_vars,
+    pvalue_fun = ~ style_pvalue(.x, digits = 3)
+  ) |>
+  modify_column_hide(columns = any_of(c("stat_0", "N_obs", "N"))) |> 
+  modify_fmt_fun(c(estimate, conf.low, conf.high) ~ function(x) style_sigfig(x, digits = 2)) |>
+  modify_table_styling(
+    columns = estimate,
+    rows = !is.na(estimate),
+    cols_merge_pattern = "{estimate} [{conf.low} - {conf.high}]" 
+  ) |>
+  modify_header(
+    estimate ~ "**TR brut [IC95%]**",
+    p.value ~ "**p-value**"
+  )
+
+# 4. Analyse multivariée (Ajusté)
+m_logn <- survreg(
+  Surv(temps, rechute) ~ 
+    age_classe + sexe + oedeme_initial + pbt_groupe + 
+    insecurite_alimentaire + allaitement + source_eau + 
+    assainissement + choc_climatique + episodes_infectieux + 
+    distance_soins + diversite_alimentaire + cluster(zone_sante),
+  data = baseG6,
+  dist = "lognormal"
+)
+
+tbl_ajuste <- tbl_regression(
+  m_logn,
+  tidy_fun = tidy_tr,
+  label = labels_vars,
+  pvalue_fun = ~ style_pvalue(.x, digits = 3)
+) |>
+  modify_fmt_fun(c(estimate, conf.low, conf.high) ~ function(x) style_sigfig(x, digits = 3)) |>
+  modify_table_styling(
+    columns = estimate,
+    rows = !is.na(estimate),
+    cols_merge_pattern = "{estimate} [{conf.low} - {conf.high}]" 
+  ) |>
+  modify_header(
+    estimate ~ "**TR ajusté [IC95%]**",
+    p.value ~ "**p-value**"
+  )
+
+#  Fusion des deux tableaux
+tbl_fusion <- tbl_merge(
+  tbls = list(tbl_brut, tbl_ajuste),
+  tab_spanner = FALSE
+) |>
+  bold_labels()
+
+# Mise en forme flextable et export Word
+Tableau <- as_flex_table(tbl_fusion) |>
+  fontsize(size = 10, part = "all") |>
+  padding(padding.left = 1.5, padding.right = 1.5, 
+          padding.top = 1, padding.bottom = 1, part = "all") |>
+  line_spacing(space = 0.85, part = "all") |>
+  autofit() |>
+  set_caption(
+    caption = as_paragraph(
+      as_chunk(
+        "Tableau 3: Facteurs associés au temps jusqu'à la rechute nutritionnelle des enfants de 6 à 59 mois en RDC", 
+        props = fp_text(bold = TRUE, font.size = 12))),
+    align_with_table = FALSE 
+  )
+
+sect_properties <- prop_section(
+  page_size = page_size(orient = "portrait")
+)
+
+doc <- read_docx() |>
+  body_add_flextable(Tableau) |>
+  body_set_default_section(sect_properties)
+
+print(doc, target = "../Outputs/Tab4.docx")
+```
+
+**Comparaison avec d'autre distributions parametriques**
+
+```{r}
+
+m_exp <- survreg(
+  Surv(temps, rechute) ~
+    age_classe + sexe + oedeme_initial + pbt_groupe + insecurite_alimentaire + allaitement + source_eau + assainissement + choc_climatique + episodes_infectieux + distance_soins + diversite_alimentaire+ cluster(zone_sante) ,
+  data = baseG6,
+  dist = "exponential"
+)
+
+
+m_weib <- survreg(
+  Surv(temps, rechute) ~
+   age_classe + sexe + oedeme_initial + pbt_groupe + insecurite_alimentaire + allaitement + source_eau + assainissement + choc_climatique + episodes_infectieux + distance_soins + diversite_alimentaire + cluster(zone_sante),
+  data = baseG6,
+  dist = "weibull"
+)
+
+m_loglogis <- survreg(
+  Surv(temps, rechute) ~
+    age_classe + sexe + oedeme_initial + pbt_groupe + insecurite_alimentaire + allaitement + source_eau + assainissement + choc_climatique + episodes_infectieux + distance_soins + diversite_alimentaire + cluster(zone_sante),
+  data = baseG6,
+  dist = "loglogistic"
+)
+
+AIC(m_loglogis, m_logn, m_weib, m_exp)
+```
+
+### 4.1. DIAGNOSTIQUE ET PREDICTIONS PARAMETRIQUES
+
+```{r}
+m_flex_logn <- flexsurvreg(
+  Surv(temps, rechute) ~
+    age_classe + sexe + oedeme_initial + pbt_groupe + insecurite_alimentaire + allaitement + source_eau + assainissement + choc_climatique + episodes_infectieux + distance_soins + diversite_alimentaire + cluster(zone_sante),
+  data = baseG6,
+  dist = "lognormal"
+)
+
+summary(m_flex_logn)
+```
+
+### 4.2. GRAPHIQUE DE LA DISTRIBUTION LOGNORMAL
+
+```{r}
+km_diag <- survfit(
+  Surv(temps,rechute) ~ 1,
+  data = baseG6)
+
+km_diag <- survfit(Surv(temps, rechute) ~ 1, data = baseG6)
+
+
+surv_df <- data.frame(
+  time = km_diag$time,
+  surv = km_diag$surv
+) |>
+  filter(
+    time > 0,
+    surv > 0,
+    surv < 1
+  ) |>
+  mutate(
+    log_time = log(time),
+    # Transformation spécifique pour Log-normale : qnorm(1 - S(t)) ou qnorm(F(t))
+    qnorm_cdf = qnorm(1 - surv) 
+  )
+
+# Graphique de diagnostic
+Ab <- ggplot(
+  surv_df,
+  aes(
+    x = log_time,
+    y = qnorm_cdf
+  )
+) +
+  geom_point(alpha = 0.5) +
+  geom_smooth(
+    method = "lm",
+    se = FALSE,
+    color = "blue"
+  ) +
+  labs(
+    x = "log(temps)",
+    y = expression(Phi^-1*(1 - S(t))),
+    title = "Diagnostic de la plausibilité log-normale"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"))
+
+
+print(Ab)
+ 
+ggsave(
+  filename = "../Outputs/diagnostic_lognormal.png",
+  plot = Ab,
+  width = 8,
+  height = 6,
+  dpi = 300
+)
+```
+
+### 4.3. Courbes de survie prédites pour deux profils
+
+```{r}
+# 1. GRILLE DE TEMPS D'ÉVALUATION
+temps_eval <- c(seq(30, 360, by = 30), 365)
+
+
+# 2. GÉNÉRATION DES 5 GRAPHIQUES INDIVIDUELS
+
+# Périmètre Brachial
+profil_pbt <- data.frame(
+  age_classe = factor(rep("24-35 mois", 2), levels = levels(baseG6$age_classe)),
+  sexe = factor(rep("Garçon", 2), levels = levels(baseG6$sexe)),
+  oedeme_initial = factor(rep("Absent", 2), levels = levels(baseG6$oedeme_initial)),
+  allaitement = factor(rep("Adapté à l’âge", 2), levels = levels(baseG6$allaitement)),
+  insecurite_alimentaire = factor(rep("Modérée", 2), levels = levels(baseG6$insecurite_alimentaire)),
+  source_eau = factor(rep("Améliorée", 2), levels = levels(baseG6$source_eau)),
+  assainissement = factor(rep("Intermédiaire", 2), levels = levels(baseG6$assainissement)),
+  choc_climatique = factor(rep("Non exposé", 2), levels = levels(baseG6$choc_climatique)),
+  episodes_infectieux = c(1, 1),
+  diversite_alimentaire = c(5.10, 5.10),
+  distance_soins = c(4.10, 4.10),
+  pbt_groupe = factor(c("< 125 mm", ">= 125 mm"), levels = levels(baseG6$pbt_groupe)),
+  
+zone_sante = factor(rep("ZS_10", 2), levels = levels(baseG6$zone_sante))
+)
+
+pred_pbt <- summary(m_flex_logn, newdata = profil_pbt, type = "survival", t = temps_eval, tidy = TRUE, cl = 0.95)
+pred_pbt$pbt_groupe <- factor(pred_pbt$pbt_groupe, levels = c("< 125 mm", ">= 125 mm"))
+
+p_pbt <- ggplot(pred_pbt, aes(x = time, y = est, color = pbt_groupe, group = pbt_groupe)) +
+  geom_line(linewidth = 1) +
+  geom_line(aes(y = lcl), linetype = "dashed", linewidth = 0.6) +
+  geom_line(aes(y = ucl), linetype = "dashed", linewidth = 0.6) +
+  scale_color_manual(values = c("< 125 mm" = "#2b8cbe", ">= 125 mm" = "#e6ab02")) +
+  scale_x_continuous(limits = c(0, 365), breaks = seq(0, 360, by = 60)) +
+  scale_y_continuous(limits = c(0, 1), breaks = c(0, 0.4, 0.8, 1.0), labels = c("0", "0.4", "0.8", "1.0")) +
+  labs(title = "Périmètre brachial à la sortie", x = "Temps (jours)", y = "Probabilité de survie", color = "PB") +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "bottom", panel.grid.minor = element_blank())
+
+
+# Insécurité Alimentaire 
+profil_insec <- data.frame(
+  age_classe = factor(rep("24-35 mois", 3), levels = levels(baseG6$age_classe)),
+  sexe = factor(rep("Garçon", 3), levels = levels(baseG6$sexe)),
+  oedeme_initial = factor(rep("Absent", 3), levels = levels(baseG6$oedeme_initial)),
+  allaitement = factor(rep("Adapté à l’âge", 3), levels = levels(baseG6$allaitement)),
+  pbt_groupe = factor(rep(">= 125 mm", 3), levels = levels(baseG6$pbt_groupe)),
+  source_eau = factor(rep("Améliorée", 3), levels = levels(baseG6$source_eau)),
+  assainissement = factor(rep("Intermédiaire", 3), levels = levels(baseG6$assainissement)),
+  choc_climatique = factor(rep("Non exposé", 3), levels = levels(baseG6$choc_climatique)),
+  episodes_infectieux = c(1, 1, 1),
+  diversite_alimentaire = c(5.10, 5.10, 5.10),
+  distance_soins = c(4.10, 4.10, 4.10),
+  insecurite_alimentaire = factor(c("Faible", "Modérée", "Sévère"), levels = levels(baseG6$insecurite_alimentaire)),
+  zone_sante = factor(rep("ZS_10", 3), levels = levels(baseG6$zone_sante))
+)
+
+pred_insec <- summary(m_flex_logn, newdata = profil_insec, type = "survival", t = temps_eval, tidy = TRUE, cl = 0.95)
+pred_insec$insecurite_alimentaire <- factor(pred_insec$insecurite_alimentaire, levels = c("Faible", "Modérée", "Sévère"))
+
+p_insec <- ggplot(pred_insec, aes(x = time, y = est, color = insecurite_alimentaire, group = insecurite_alimentaire)) +
+  geom_line(linewidth = 1) +
+  geom_line(aes(y = lcl), linetype = "dashed", linewidth = 0.6) +
+  geom_line(aes(y = ucl), linetype = "dashed", linewidth = 0.6) +
+  scale_color_manual(values = c("Faible" = "#e6ab02", "Modérée" = "red", "Sévère" = "#2b8cbe")) +
+  scale_x_continuous(limits = c(0, 365), breaks = seq(0, 360, by = 60)) +
+  scale_y_continuous(limits = c(0, 1), breaks = c(0, 0.4, 0.8, 1.0), labels = c("0", "0.4", "0.8", "1.0")) +
+  labs(title = "Insécurité alimentaire", x = "Temps (jours)", y = "Probabilité de survie", color = "Insécurité") +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "bottom", panel.grid.minor = element_blank())
+
+
+# Source d'eau
+profil_eau <- data.frame(
+  age_classe = factor(rep("24-35 mois", 2), levels = levels(baseG6$age_classe)),
+  sexe = factor(rep("Garçon", 2), levels = levels(baseG6$sexe)),
+  oedeme_initial = factor(rep("Absent", 2), levels = levels(baseG6$oedeme_initial)),
+  allaitement = factor(rep("Adapté à l’âge", 2), levels = levels(baseG6$allaitement)),
+  insecurite_alimentaire = factor(rep("Modérée", 2), levels = levels(baseG6$insecurite_alimentaire)),
+  pbt_groupe = factor(rep(">= 125 mm", 2), levels = levels(baseG6$pbt_groupe)),
+  assainissement = factor(rep("Intermédiaire", 2), levels = levels(baseG6$assainissement)),
+  choc_climatique = factor(rep("Non exposé", 2), levels = levels(baseG6$choc_climatique)),
+  episodes_infectieux = c(1, 1),
+  diversite_alimentaire = c(5.10, 5.10),
+  distance_soins = c(4.10, 4.10),
+  zone_sante = factor(rep("ZS_10", 2), levels = levels(baseG6$zone_sante)),
+  source_eau = factor(c("Non améliorée", "Améliorée"), levels = levels(baseG6$source_eau))
+)
+
+pred_eau <- summary(m_flex_logn, newdata = profil_eau, type = "survival", t = temps_eval, tidy = TRUE, cl = 0.95)
+
+p_eau <- ggplot(pred_eau, aes(x = time, y = est, color = source_eau, group = source_eau)) +
+  geom_line(linewidth = 1) +
+  geom_line(aes(y = lcl), linetype = "dashed", linewidth = 0.6) +
+  geom_line(aes(y = ucl), linetype = "dashed", linewidth = 0.6) +
+  scale_color_manual(values = c("Non améliorée" = "#2b8cbe", "Améliorée" = "#e6ab02")) +
+  scale_x_continuous(limits = c(0, 365), breaks = seq(0, 360, by = 60)) +
+  scale_y_continuous(limits = c(0, 1), breaks = c(0, 0.4, 0.8, 1.0), labels = c("0", "0.4", "0.8", "1.0")) +
+  labs(title = "Source d'eau", x = "Temps (jours)", y = "Probabilité de survie", color = "Source eau") +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "bottom", panel.grid.minor = element_blank())
+
+
+# Assainissement
+profil_assain <- data.frame(
+  age_classe = factor(rep("24-35 mois", 3), levels = levels(baseG6$age_classe)),
+  sexe = factor(rep("Garçon", 3), levels = levels(baseG6$sexe)),
+  oedeme_initial = factor(rep("Absent", 3), levels = levels(baseG6$oedeme_initial)),
+  allaitement = factor(rep("Adapté à l’âge", 3), levels = levels(baseG6$allaitement)),
+  insecurite_alimentaire = factor(rep("Modérée", 3), levels = levels(baseG6$insecurite_alimentaire)),
+  pbt_groupe = factor(rep(">= 125 mm", 3), levels = levels(baseG6$pbt_groupe)),
+  source_eau = factor(rep("Améliorée", 3), levels = levels(baseG6$source_eau)),
+  choc_climatique = factor(rep("Non exposé", 3), levels = levels(baseG6$choc_climatique)),
+  episodes_infectieux = c(1, 1, 1),
+  diversite_alimentaire = c(5.10, 5.10, 5.10),
+  distance_soins = c(4.10, 4.10, 4.10),
+  zone_sante = factor(rep("ZS_10", 3), levels = levels(baseG6$zone_sante)),
+  assainissement = factor(c("Précaire", "Intermédiaire", "Amélioré"), levels = levels(baseG6$assainissement))
+)
+
+pred_assain <- summary(m_flex_logn, newdata = profil_assain, type = "survival", t = temps_eval, tidy = TRUE, cl = 0.95)
+pred_assain$assainissement <- factor(pred_assain$assainissement, levels = c("Précaire", "Intermédiaire", "Amélioré"))
+
+p_assain <- ggplot(pred_assain, aes(x = time, y = est, color = assainissement, group = assainissement)) +
+  geom_line(linewidth = 1) +
+  geom_line(aes(y = lcl), linetype = "dashed", linewidth = 0.6) +
+  geom_line(aes(y = ucl), linetype = "dashed", linewidth = 0.6) +
+  scale_color_manual(values = c("Précaire" = "#2b8cbe", "Intermédiaire" = "red", "Amélioré" = "#e6ab02")) +
+  scale_x_continuous(limits = c(0, 365), breaks = seq(0, 360, by = 60)) +
+  scale_y_continuous(limits = c(0, 1), breaks = c(0, 0.4, 0.8, 1.0), labels = c("0", "0.4", "0.8", "1.0")) +
+  labs(title = "Assainissement", x = "Temps (jours)", y = "Probabilité de survie", color = "Assainissement") +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "bottom", panel.grid.minor = element_blank())
+
+
+# Choc Climatique
+profil_choc <- data.frame(
+  age_classe = factor(rep("24-35 mois", 2), levels = levels(baseG6$age_classe)),
+  sexe = factor(rep("Garçon", 2), levels = levels(baseG6$sexe)),
+  oedeme_initial = factor(rep("Absent", 2), levels = levels(baseG6$oedeme_initial)),
+  allaitement = factor(rep("Adapté à l’âge", 2), levels = levels(baseG6$allaitement)),
+  insecurite_alimentaire = factor(rep("Modérée", 2), levels = levels(baseG6$insecurite_alimentaire)),
+  source_eau = factor(rep("Améliorée", 2), levels = levels(baseG6$source_eau)),
+  assainissement = factor(rep("Intermédiaire", 2), levels = levels(baseG6$assainissement)),
+  pbt_groupe = factor(rep(">= 125 mm", 2), levels = levels(baseG6$pbt_groupe)),
+  episodes_infectieux = c(1, 1),
+  diversite_alimentaire = c(5.10, 5.10),
+  distance_soins = c(4.10, 4.10),
+  zone_sante = factor(rep("ZS_10", 2), levels = levels(baseG6$zone_sante)),
+  choc_climatique = factor(c("Non exposé", "Exposé"), levels = levels(baseG6$choc_climatique))
+)
+
+pred_choc <- summary(m_flex_logn, newdata = profil_choc, type = "survival", t = temps_eval, tidy = TRUE, cl = 0.95)
+pred_choc$choc_climatique <- factor(pred_choc$choc_climatique, levels = c("Non exposé", "Exposé"))
+
+p_choc <- ggplot(pred_choc, aes(x = time, y = est, color = choc_climatique, group = choc_climatique)) +
+  geom_line(linewidth = 1) +
+  geom_line(aes(y = lcl), linetype = "dashed", linewidth = 0.6) +
+  geom_line(aes(y = ucl), linetype = "dashed", linewidth = 0.6) +
+  scale_color_manual(values = c("Non exposé" = "#2b8cbe", "Exposé" = "#e6ab02")) +
+  scale_x_continuous(limits = c(0, 365), breaks = seq(0, 360, by = 60)) +
+  scale_y_continuous(limits = c(0, 1), breaks = c(0, 0.4, 0.8, 1.0), labels = c("0", "0.4", "0.8", "1.0")) +
+  labs(title = "Choc climatique", x = "Temps (jours)", y = "Probabilité de survie", color = "Choc climatique") +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "bottom", panel.grid.minor = element_blank())
+
+
+# ASSEMBLAGE DES 5 GRAPHIQUES AVEC PATCHWORK ET AJUSTEMENT DU TITRE
+graphique_final <- (p_pbt | p_insec | p_eau) / (p_assain | p_choc) +
+  plot_annotation(
+    title = "Prédictions de la survie sans rechute selon divers facteurs associés",
+    subtitle = "Modèle log-normal paramétrique (IC à 95 %)",
+    tag_levels = "A"
+  ) & 
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 16)
+  )
+
+
+ggsave(
+  filename = "../Outputs/G2_graphique_combine_5_variables.png",
+  plot = graphique_final,
+  width = 16,
+  height = 11,
+  dpi = 300
+)
+
+```
+
+### 4.4.TEMPS MEDIAN PREDIT DE SURVIE
+
+```{r}
+mediane_pbt <- summary(
+  m_flex_logn,
+  newdata = profil_pbt,
+  type = "quantile",
+  quantiles = 0.5,
+  ci = TRUE,
+  cl = 0.95,
+  tidy = TRUE
+)
+
+
+print(mediane_pbt)
+```
